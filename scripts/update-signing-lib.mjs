@@ -79,11 +79,13 @@ export async function askHidden (question) {
     let typed = ''
     const done = () => { stdin.setRawMode(false); stdin.pause(); stdin.off('data', onData); process.stderr.write('\n') }
     function onData (chunk) {
-      for (const ch of chunk) {
+      // Strip terminal bracketed-paste markers and ANSI escape sequences (e.g. arrow keys or pasted text in Windows Terminal).
+      const clean = chunk.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      for (const ch of clean) {
         if (ch === '\r' || ch === '\n') { done(); return resolve(typed) }
         if (ch === '\u0003') { done(); return reject(new Refused('Stopped.')) }
         if (ch === '\u007f' || ch === '\b') typed = typed.slice(0, -1)
-        else typed += ch
+        else if (ch >= ' ') typed += ch
       }
     }
     stdin.on('data', onData)
