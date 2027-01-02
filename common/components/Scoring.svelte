@@ -30,6 +30,8 @@
   export let open = false
   /** When true, renders the inline list editor panel directly (replacing Details metadata) instead of the trigger button. */
   export let inline = false
+  /** When true, hides the redundant card border/title/close button because a parent dialog header supplies them. */
+  export let embedded = false
   /** Optional favourite toggle handler supplied by DetailsModal so local modal state stays in sync. */
   export let onFavourite = null
 
@@ -509,34 +511,40 @@
     {/if}
   </div>
 {:else if Helper.keepsList() && target}
-  <section class='editor-card scoring bg-dark-light' class:closing={!open} aria-label='Your list entry'>
-    <header class='editor-bar d-flex align-items-center'>
-      <span class='editor-bar-title text-truncate'>{onList ? 'Edit List Entry' : 'Add to List'}</span>
-      {#if Helper.isAniAuth()}
-        <button data-focus-tier='pill'
-          type='button'
-          class='favourite-btn not-reactive d-inline-flex align-items-center flex-shrink-0 pointer'
-          class:on={isFavourite}
-          aria-pressed={isFavourite}
-          aria-label={isFavourite ? 'Unfavourite' : 'Favourite'}
-          title={isFavourite ? 'Unfavourite' : 'Favourite'}
-          on:click={toggleFavourite}
-        >
-          <span class='favourite fav-icon d-flex flex-shrink-0' aria-hidden='true'><Heart size='1.35rem' fill={isFavourite ? 'currentColor' : 'transparent'} /></span>
-          <span class='fav-title'>Favourite</span>
-        </button>
-        <button data-focus-tier='pill' type='button' class='private not-reactive d-inline-flex align-items-center flex-shrink-0 pointer' class:on={isPrivate} role='switch' aria-checked={isPrivate} title='Hide from public profile' on:click={togglePrivate}>
-          <span class='private-icon d-flex flex-shrink-0' aria-hidden='true'><Lock size='1.3rem' /></span>
-          <span class='private-title'>Private</span>
-          <span class='switch flex-shrink-0' aria-hidden='true'></span>
-        </button>
-      {/if}
-      <button type='button' class='ui-btn ui-btn-ghost ui-btn-icon editor-close flex-shrink-0' class:ml-auto={!Helper.isAniAuth()} aria-label='Close list editor' title='Close (Esc)' on:click={() => toggleModal({ toggle: false })}>
-        <X size='1.45rem' strokeWidth='2.25' />
-      </button>
-    </header>
+  <section class='editor-card scoring' class:bg-dark-light={!embedded} class:embedded class:closing={!open} aria-label='Your list entry'>
+    {#if !embedded || Helper.isAniAuth()}
+      <header class='editor-bar d-flex align-items-center'>
+        {#if !embedded}
+          <span class='editor-bar-title text-truncate'>{onList ? 'Edit List Entry' : 'Add to List'}</span>
+        {/if}
+        {#if Helper.isAniAuth()}
+          <button data-focus-tier='pill'
+            type='button'
+            class='favourite-btn not-reactive d-inline-flex align-items-center flex-shrink-0 pointer'
+            class:on={isFavourite}
+            aria-pressed={isFavourite}
+            aria-label={isFavourite ? 'Unfavourite' : 'Favourite'}
+            title={isFavourite ? 'Unfavourite' : 'Favourite'}
+            on:click={toggleFavourite}
+          >
+            <span class='favourite fav-icon d-flex flex-shrink-0' aria-hidden='true'><Heart size='1.35rem' fill={isFavourite ? 'currentColor' : 'transparent'} /></span>
+            <span class='fav-title'>Favourite</span>
+          </button>
+          <button data-focus-tier='pill' type='button' class='private not-reactive d-inline-flex align-items-center flex-shrink-0 pointer' class:on={isPrivate} role='switch' aria-checked={isPrivate} title='Hide from public profile' on:click={togglePrivate}>
+            <span class='private-icon d-flex flex-shrink-0' aria-hidden='true'><Lock size='1.3rem' /></span>
+            <span class='private-title'>Private</span>
+            <span class='switch flex-shrink-0' aria-hidden='true'></span>
+          </button>
+        {/if}
+        {#if !embedded}
+          <button type='button' class='ui-btn ui-btn-ghost ui-btn-icon editor-close flex-shrink-0' class:ml-auto={!Helper.isAniAuth()} aria-label='Close list editor' title='Close (Esc)' on:click={() => toggleModal({ toggle: false })}>
+            <X size='1.45rem' strokeWidth='2.25' />
+          </button>
+        {/if}
+      </header>
+    {/if}
 
-    <div class='editor-body split'>
+    <div class='editor-body' class:split={!embedded || Helper.isAniAuth()}>
       <div class='fields'>
         <div class='field'>
           <div class='label'><span>Status</span></div>

@@ -1,15 +1,24 @@
 <script>
   // The one right-click menu of a show, wherever a show is shown (owner 2026-11-02: "unify the context menus so they are
-  // the same in the same places"): the seasonal poster's menu, item for item. A surface adds its own items only below,
-  // in the `extra` slot. No mouse-button glyphs beside the items (owner 2026-11-03: usage hints removed).
+  // the same in the same places"). A surface adds its own items only below, in the `extra` slot.
+  // Download and release-search actions live under one "Download…" submenu (flyout on PC, in-sheet sub-view on Phone/TV),
+  // and Continue Watching shows offer direct removal (Pause / Drop / Remove from list) alongside card-level Edit list.
   import { onDestroy, tick } from 'svelte'
   import { ensureBody, portal, clampMenuPosition, openedByKeys, createMenuFocusKeeper, createMenuLifecycle } from '@/modules/lib/contextMenu.js'
   import { createDragDismiss, dragBackdropOpacity } from '@/modules/lib/dragDismiss.js'
-  import { Search, Download, Play } from 'lucide-svelte'
+  import {
+    Search, Download, Play, ChevronRight, ArrowLeft, Info, PencilLine, CalendarDays,
+    StickyNote, CalendarPlus, Trash2, Pause, Ban, Sparkles, SlidersHorizontal, RotateCcw
+  } from 'lucide-svelte'
   import { toast } from 'svelte-sonner'
   import { anilistClient } from '@/modules/providers/anilist/anilist.js'
+  import { statusColorMap, formatMap } from '@/modules/anime/anime.js'
+  import { listStatusName } from '@/modules/listStatusNames.js'
+  import { localMediaListEntry } from '@/modules/localList/index.js'
+  import { resetAnimeProgress } from '@/modules/anime/animeprogress.js'
   import { page, modal, registerBackOverlay } from '@/modules/navigation.js'
   import { openAnimeDetails } from '@/modules/seasonal/hooks.js'
+  import { openListEditor } from '@/modules/listEditorPanel.js'
   import { grabShow, grabQueue } from '@/modules/seasonal/grab/client.js'
   import { confirmDownloadPlan, needsMissingConfirm } from '@/modules/seasonal/grab/bulkConfirm.js'
   import { gatherDownloadContext, startBulkDownloadJob } from '@/modules/seasonal/grab/bulkQueue.js'
@@ -24,7 +33,8 @@
   import { askedFrom, coveredByList, WHEN_AVAILABLE_WORDS } from '@/modules/seasonal/grab/whenAvailableCore.js'
   import { askWhenAvailable, stopWhenAvailable } from '@/modules/seasonal/grab/whenAvailable.js'
   import { adultRefused } from '@/modules/seasonal/grab/waitingForRelease.js'
-  import { settings as appSettings } from '@/modules/settings.js'
+  import { settings as appSettings, profiles, sync, getProfileKey } from '@/modules/settings.js'
+  import { malRefused } from '@/modules/providers/lib/refusedUpdates.js'
   import Helper from '@/modules/providers/helper.js'
   import { showMenuRows } from '@/modules/seasonal/showMenuRows.js'
   import { effectivePreferredGroup, clearGroup, clearedGroupNotice, groupAffinityVersion } from '@/modules/seasonal/grab/groupAffinity.js'
@@ -69,6 +79,17 @@
   let menuEl = null
   let menuLayerEl = null
 
+  /** Phone & TV in-place sub-view: 'main' | 'download' | 'remove'. */
+  let activePanel = 'main'
+  /** Desktop flyout submenu: null | 'download' | 'remove'. */
+  let desktopSubmenu = null
+  let subX = 0
+  let subY = 0
+  let subEl = null
+  let subCloseTimer = null
+  let downloadTriggerEl = null
+  let removeTriggerEl = null
+
   let menuRendered = false
   let menuShown = false
   let lastMenuOpen = false
@@ -80,6 +101,69 @@
     if (pos) { menuX = pos.x; menuY = pos.y }
   }
 
+  function clearSubTimer () {
+    if (subCloseTimer) {
+      clearTimeout(subCloseTimer)
+      subCloseTimer = null
+    }
+  }
+
+  function closeDesktopSubmenu () {
+    clearSubTimer()
+    desktopSubmenu = null
+  }
+
+  function scheduleCloseDesktopSubmenu () {
+    clearSubTimer()
+    subCloseTimer = setTimeout(() => {
+      subCloseTimer = null
+      desktopSubmenu = null
+    }, 170)
+  }
+
+  async function positionDesktopSubmenu (triggerEl) {
+    await tick()
+    if (!menuEl || !subEl || !triggerEl || typeof window === 'undefined') return
+    const pad = 8
+    const menuRect = menuEl.getBoundingClientRect()
+    const trigRect = triggerEl.getBoundingClientRect()
+    const subRect = subEl.getBoundingClientRect()
+    const vw = window.innerWidth || 1280
+    const vh = window.innerHeight || 720
+    let x = menuRect.right - 4
+    if (x + subRect.width > vw - pad) {
+      x = Math.max(pad, menuRect.left - subRect.width + 4)
+    }
+    let y = trigRect.top - 6
+    if (y + subRect.height > vh - pad) {
+      y = Math.max(pad, vh - pad - subRect.height)
+    }
+    subX = Math.round(x)
+    subY = Math.round(Math.max(pad, y))
+  }
+
+  /** @param {'download' | 'remove'} which @param {HTMLElement | null} triggerEl @param {{ focusFirst?: boolean }} [opts] */
+  async function openDesktopSubmenu (which, triggerEl, opts = {}) {
+    if ($phoneLayout || SUPPORTS.isTV) return
+    clearSubTimer()
+    desktopSubmenu = which
+    await positionDesktopSubmenu(triggerEl)
+    if (opts.focusFirst) {
+      const first = subEl?.querySelector('button.card-menu-item:not(:disabled)')
+      first?.focus?.({ preventScroll: true })
+    }
+  }
+
+  /** @param {'main' | 'download' | 'remove'} panel */
+  async function switchPanel (panel) {
+    activePanel = panel
+    await tick()
+    if (SUPPORTS.isTV || menuByKeys) {
+      const first = menuEl?.querySelector('button.card-menu-item:not(:disabled)')
+      first?.focus?.({ preventScroll: true })
+    }
+  }
+
   const menuLifecycle = createMenuLifecycle({
     getOpen: () => menuOpen,
     getEl: () => menuEl,
@@ -89,8 +173,11 @@
     getSupports: () => SUPPORTS,
     onBeforeOpen: () => {
       sheetDrag.reset()
+      activePanel = 'main'
+      closeDesktopSubmenu()
     },
     onBeforeClose: async () => {
+      closeDesktopSubmenu()
       sheetDragging = false
       if (sheetDragY > 0) {
         await tick()
@@ -115,9 +202,19 @@
   $: airedCount = Math.max(0, card?.latestAired || 0)
   $: watchedCount = Math.min(Math.max(0, card?.progress || 0), airedCount || card?.progress || 0)
   $: behindCount = Math.max(0, card?.behind || (airedCount - watchedCount))
+  $: resolvedEntry = menuActive && media?.id
+    ? (media.mediaListEntry || (!Helper.isAniAuth() && !Helper.isMalAuth() ? localMediaListEntry(media.id) : null))
+    : null
+  $: listStatus = resolvedEntry?.status || null
+  $: listStatusLabel = listStatus ? listStatusName(listStatus) : ''
+  $: canEditList = menuActive && Number(media?.id) > 0 && !media?.unlinked && Helper.keepsList()
+  $: canRemoveFromContinue = canEditList && (listStatus === 'CURRENT' || listStatus === 'REPEATING')
+  $: bannerArt = menuActive ? (media?.bannerImage || media?.coverImage?.extraLarge || media?.coverImage?.large || '') : ''
+  $: posterArt = menuActive ? (media?.coverImage?.large || media?.coverImage?.medium || '') : ''
+
   /** True watched progress from the user's list (0 if not tracked on any list yet, even on public airing cards). */
-  $: actualWatched = media?.mediaListEntry
-    ? Math.min(Math.max(0, Number(card?.progress ?? media.mediaListEntry.progress) || 0), airedCount || Number(card?.progress ?? media.mediaListEntry.progress) || 0)
+  $: actualWatched = resolvedEntry
+    ? Math.min(Math.max(0, Number(card?.progress ?? resolvedEntry.progress) || 0), airedCount || Number(card?.progress ?? resolvedEntry.progress) || 0)
     : (signedIn ? watchedCount : 0)
   $: menuProgress = (() => {
     if (!menuActive || !airedCount || !media?.id) return null
@@ -175,7 +272,7 @@
       return null
     }
   })()
-  $: effectiveBehind = media?.mediaListEntry
+  $: effectiveBehind = resolvedEntry
     ? Math.max(0, airedCount - actualWatched)
     : (signedIn ? behindCount : Math.max(0, airedCount - (menuProgress?.downloaded || 0)))
   /** The episode the menu acts on: the card's own episode, else the next unwatched aired one. */
@@ -187,7 +284,7 @@
     await learnEpisodeZero(media?.id ? [media] : [], { waitMs: 1500 })
     await tick()
   }
-  // Which of the four top rows are greyed, why, and the episode "Find downloads", "Play" and "Download" are about
+  // Which of the top rows are greyed, why, and the episode "Find downloads", "Play" and "Download" are about
   // (showMenuRows.js): signed out, those work offline too with no sign-in required.
   let signedIn = true
   function offlineEpisodeSetFor (mediaId) {
@@ -276,8 +373,27 @@
   $: hasShowOverride = !!(showCfg && (showCfg.preferredGroup || showCfg.autoGrabGroup || showCfg.allowUntrusted || showCfg.titleOverrides?.length || showCfg.episodeNumbering || showCfg.episodeOffset != null))
   $: groupPref = menuActive ? ($groupAffinityVersion, effectivePreferredGroup(media?.id, showCfg?.preferredGroup)) : null
   $: hasLearnedGroup = !!(groupPref && groupPref.source === 'learned')
+  $: hasDownloadSubmenu = !SUPPORTS.isTV || $remoteServerCanDownload
+  $: hasWhenAvailable = KEEPS_DOWNLOAD_RECORDS && (askedShow || (!coveredShow && !refusedShow))
+  $: hasAutoGrabToggle = KEEPS_DOWNLOAD_RECORDS && $seasonalSettings.autoGrab
+  $: hasDownloadExtras = hasWhenAvailable || hasAutoGrabToggle || hasLearnedGroup || hasShowOverride
+
+  $: episodeSubtitle = rows?.openEpisode != null
+    ? `Episode ${rows.openEpisode}${airedCount ? ` of ${airedCount}` : ''}`
+    : (airedCount ? `${airedCount} aired episode${airedCount === 1 ? '' : 's'}` : '')
+  $: fallbackMeta = [media?.seasonYear || media?.startDate?.year, media?.format ? (formatMap[media.format] || media.format) : ''].filter(Boolean).join(' · ')
+  // Avoid repeating episode/aired counts when the progress bar directly underneath already displays them.
+  $: heroSubtitle = menuProgress
+    ? (listStatusLabel || fallbackMeta)
+    : ([listStatusLabel, episodeSubtitle].filter(Boolean).join(' · ') || fallbackMeta)
+  $: playRowLabel = rows
+    ? (rows.play.off && (rows.play.why === 'Completed' || rows.play.why === 'Caught up')
+        ? 'Play next episode'
+        : (rows.openEpisode != null ? `Play episode ${rows.openEpisode}` : 'Play the best one'))
+    : 'Play'
 
   onDestroy(() => {
+    clearSubTimer()
     menuLifecycle.destroy()
   })
 
@@ -289,6 +405,8 @@
     const clientY = e?.clientY ?? 0
     menuX = clientX
     menuY = clientY
+    activePanel = 'main'
+    closeDesktopSubmenu()
     try { signedIn = !!Helper.hasList() } catch { signedIn = true }
     // The notes used most, read when the menu opens: a closed menu reads nothing.
     try { quickNotes = getKnownNoteLabels([], { limit: QUICK_NOTES }) } catch { quickNotes = [] }
@@ -310,6 +428,7 @@
   }
 
   export function close () {
+    closeDesktopSubmenu()
     sheetDragging = false
     sheetDragY = 0
     menuOpen = false
@@ -326,12 +445,27 @@
   })
   $: menuFocus(menuOpen)
 
-  /** Esc closes the menu, as the release card's menu does (owner 2026-11-01: "the context meni doesnt close on ESC"). */
+  /** Esc steps back from an open sub-view/submenu first, then closes the menu. */
   function onWindowKey (/** @type {KeyboardEvent} */ e) {
-    if (menuOpen && e.key === 'Escape' && !e.defaultPrevented) {
+    if (!menuOpen || e.defaultPrevented) return
+    if (e.key === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
-      close()
+      if (desktopSubmenu) {
+        const trigger = desktopSubmenu === 'download' ? downloadTriggerEl : removeTriggerEl
+        closeDesktopSubmenu()
+        trigger?.focus?.({ preventScroll: true })
+      } else if (activePanel !== 'main') {
+        switchPanel('main')
+      } else {
+        close()
+      }
+    } else if (e.key === 'ArrowLeft' && desktopSubmenu && subEl?.contains(document.activeElement)) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      const trigger = desktopSubmenu === 'download' ? downloadTriggerEl : removeTriggerEl
+      closeDesktopSubmenu()
+      trigger?.focus?.({ preventScroll: true })
     }
   }
   let keyListening = false
@@ -343,7 +477,13 @@
     if (menuOpen && !keyListening) {
       keyListening = true
       window.addEventListener('keydown', onWindowKey, true)
-      if (!unregBack) unregBack = registerBackOverlay(() => { close(); return true })
+      if (!unregBack) {
+        unregBack = registerBackOverlay(() => {
+          if (activePanel !== 'main') { switchPanel('main'); return true }
+          close()
+          return true
+        })
+      }
     } else if (!menuOpen && keyListening) {
       keyListening = false
       window.removeEventListener('keydown', onWindowKey, true)
@@ -599,7 +739,7 @@
   async function downloadMissing () {
     await knowNumbers()
     if (!airedCount || effectiveBehind < 1) return
-    const progressForGrab = media?.mediaListEntry ? actualWatched : (signedIn ? watchedCount : 0)
+    const progressForGrab = resolvedEntry ? actualWatched : (signedIn ? watchedCount : 0)
     const startEp = fileEpisode(Math.max(0, progressForGrab), media?.id) + 1
     const endEp = Math.max(startEp, fileEpisode(Number(card?.latestAired) || airedCount, media?.id))
     return runBulkShowDownload({
@@ -630,10 +770,76 @@
     openAnimeDetails(targetMedia)
   }
 
+  async function openEditList () {
+    const targetMedia = media
+    close()
+    await tick()
+    openListEditor(targetMedia)
+  }
+
+  /** Moves a Continue Watching show to Paused or Dropped while keeping its progress and score intact. @param {'PAUSED' | 'DROPPED'} nextStatus */
+  async function moveContinueStatus (nextStatus) {
+    const targetMedia = media
+    const name = showName()
+    close()
+    if (!targetMedia?.id) return
+    try {
+      const variables = { id: targetMedia.id, idMal: targetMedia.idMal, status: nextStatus }
+      const res = await Helper.entry(targetMedia, variables)
+      const savedOk = Boolean(res?.data?.SaveMediaListEntry && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
+      if (savedOk) {
+        resetAnimeProgress(targetMedia.id)
+        await Helper.syncLinkedProfiles(targetMedia, variables)
+        toast.success(name, { description: nextStatus === 'PAUSED' ? 'Moved to Paused' : 'Moved to Dropped' })
+      } else {
+        toast.error(name, { description: 'Could not update your list right now. Try again in a moment.' })
+      }
+    } catch (err) {
+      console.error('moveContinueStatus failed', err)
+      toast.error(name, { description: 'Could not update your list right now. Try again in a moment.' })
+    }
+  }
+
+  /** Deletes the show's entry from the user's list (and linked profiles) and clears saved resume timestamps. */
+  async function removeEntryFromList () {
+    const targetMedia = media
+    const name = showName()
+    close()
+    if (!targetMedia?.id) return
+    const entry = targetMedia.mediaListEntry || (!Helper.isAniAuth() && !Helper.isMalAuth() ? localMediaListEntry(targetMedia.id) : null)
+    if (!entry) {
+      resetAnimeProgress(targetMedia.id)
+      return
+    }
+    try {
+      const res = await Helper.delete(targetMedia, Helper.isAniAuth() ? { id: entry.id, idAni: targetMedia.id } : { idMal: targetMedia.idMal })
+      const deletedOk = Boolean(
+        res && !res.errors?.length && !res.error && res.refusedBySite !== true &&
+        (Helper.isAniAuth() || (!Helper.isAniAuth() && !Helper.isMalAuth()) ? res?.data?.DeleteMediaListEntry?.deleted : !malRefused(res))
+      )
+      if (deletedOk) {
+        resetAnimeProgress(targetMedia.id)
+        if (sync.value.length > 0) {
+          for (const profile of profiles.value) {
+            if (sync.value.includes(getProfileKey(profile))) {
+              await Helper.deleteLinkedEntry(profile, targetMedia)
+            }
+          }
+        }
+        toast.success(name, { description: 'Removed from your list' })
+      } else {
+        toast.error(name, { description: 'Could not remove this show from your list right now.' })
+      }
+    } catch (err) {
+      console.error('removeEntryFromList failed', err)
+      toast.error(name, { description: 'Could not remove this show from your list right now.' })
+    }
+  }
+
   // "Download when available" (owner 2026-11-11): for a show that is not downloaded for by itself, one click and its episodes
   // are downloaded when a release exists; a second click stops it.
   $: askedShow = menuActive ? (askedFrom($seasonalSettings.perShow, media?.id) != null) : false
-  $: coveredShow = menuActive ? coveredByList({ status: media?.mediaListEntry?.status || null, automatic: !!$seasonalSettings.autoGrab }) : false
+  $: coveredShow = menuActive ? coveredByList({ status: listStatus, automatic: !!$seasonalSettings.autoGrab }) : false
   // Not offered for a show the adult-content setting refuses: nothing would be done for it.
   $: refusedShow = menuActive ? ($appSettings.adult, adultRefused(media?.id, media)) : false
   function toggleWhenAvailable () {
@@ -706,6 +912,37 @@
     const res = await saveAnimeNote(media, label)
     if (res?.ok) toast.success(showName(), { description: `Note: ${shortNote(label)}` })
   }
+
+  function onDownloadTriggerClick () {
+    if ($phoneLayout || SUPPORTS.isTV) {
+      switchPanel('download')
+    } else if (desktopSubmenu === 'download') {
+      closeDesktopSubmenu()
+    } else {
+      openDesktopSubmenu('download', downloadTriggerEl)
+    }
+  }
+
+  function onRemoveTriggerClick () {
+    if ($phoneLayout || SUPPORTS.isTV) {
+      switchPanel('remove')
+    } else if (desktopSubmenu === 'remove') {
+      closeDesktopSubmenu()
+    } else {
+      openDesktopSubmenu('remove', removeTriggerEl)
+    }
+  }
+
+  /** @param {KeyboardEvent} e @param {'download' | 'remove'} which @param {HTMLElement | null} triggerEl */
+  function onSubTriggerKey (e, which, triggerEl) {
+    if ($phoneLayout || SUPPORTS.isTV) return
+    if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      e.stopPropagation()
+      openDesktopSubmenu(which, triggerEl, { focusFirst: true })
+    }
+  }
+
   $: sheetScrimOpacity = dragBackdropOpacity(sheetDragY, 300)
   const sheetDrag = createDragDismiss({
     canStart: () => $phoneLayout,
@@ -733,6 +970,7 @@
       bind:this={menuEl}
       class='card-menu'
       class:phone-action-sheet={$phoneLayout}
+      class:tv-action-menu={SUPPORTS.isTV && !$phoneLayout}
       class:sheet-dragging={sheetDragging}
       style:left={!$phoneLayout ? `${menuX}px` : null}
       style:top={!$phoneLayout ? `${menuY}px` : null}
@@ -747,64 +985,86 @@
           on:touchend={onSheetTouchEnd}
           on:touchcancel={onSheetTouchEnd}
         >
-          <div
-            class='phone-sheet-handle-wrap'
-            role='button'
-            tabindex='-1'
-            aria-label='Drag down to close'
-            on:click={onSheetHandleClick}
-            on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSheetHandleClick() } }}
-          >
-            <div class='phone-sheet-handle'></div>
-          </div>
-          <div class='phone-sheet-header'>
-            {#if media?.coverImage?.medium || media?.coverImage?.large}
-              <img src={media.coverImage.medium || media.coverImage.large} alt='' class='phone-sheet-poster' />
+          <div class='phone-sheet-hero'>
+            {#if bannerArt}
+              <img src={bannerArt} alt='' class='phone-sheet-banner' aria-hidden='true' />
             {/if}
-            <div class='phone-sheet-meta'>
-              <div class='phone-sheet-title' use:cutText>{showName()}</div>
-              {#if rows?.openEpisode != null}
-                <div class='phone-sheet-sub'>Episode {rows.openEpisode}{airedCount ? ` of ${airedCount}` : ''}</div>
-              {:else if airedCount}
-                <div class='phone-sheet-sub'>{airedCount} aired episode{airedCount === 1 ? '' : 's'}</div>
+            <div
+              class='phone-sheet-handle-wrap'
+              role='button'
+              tabindex='-1'
+              aria-label='Drag down to close'
+              on:click={onSheetHandleClick}
+              on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSheetHandleClick() } }}
+            >
+              <div class='phone-sheet-handle'></div>
+            </div>
+            <div class='phone-sheet-header'>
+              {#if posterArt}
+                <img src={posterArt} alt='' class='phone-sheet-poster' />
               {/if}
+              <div class='phone-sheet-meta'>
+                <div class='phone-sheet-title' use:cutText>{showName()}</div>
+                {#if heroSubtitle}
+                  <div class='phone-sheet-sub'>
+                    {#if listStatus && statusColorMap[listStatus]}
+                      <span class='hero-status-dot' style:--dot-color={statusColorMap[listStatus]} aria-hidden='true'></span>
+                    {/if}
+                    <span>{heroSubtitle}</span>
+                  </div>
+                {/if}
+              </div>
             </div>
           </div>
-        </div>
-        {#if menuProgress}
-          <div class='menu-progress phone-sheet-progress' aria-label='Episode progress breakdown'>
-            <div class='mp-bar' aria-hidden='true'>
-              {#if menuProgress.wRatio > 0}<span class='mp-seg watched' style='width: {menuProgress.wRatio * 100}%'></span>{/if}
-              {#if menuProgress.rRatio > 0}<span class='mp-seg ready' style='width: {menuProgress.rRatio * 100}%'></span>{/if}
-              {#if menuProgress.mRatio > 0}<span class='mp-seg missing' style='width: {menuProgress.mRatio * 100}%'></span>{/if}
-            </div>
-            <div class='mp-stats'>
-              <span class='mp-stat' class:is-zero={menuProgress.watched === 0}><span class='mp-dot watched'></span><strong>{menuProgress.watched}</strong> watched</span>
-              <span class='mp-stat' class:is-zero={menuProgress.downloaded === 0}><span class='mp-dot ready'></span><strong>{menuProgress.downloaded}</strong> saved</span>
-              <span class='mp-stat' class:is-zero={menuProgress.missing === 0}><span class='mp-dot missing'></span><strong>{menuProgress.missing}</strong> missing</span>
-              {#if menuProgress.waiting > 0}
-                <span class='mp-stat'><span class='mp-dot waiting'></span><strong>{menuProgress.waiting}</strong> waiting</span>
-              {/if}
-              <span class='mp-aired'>{menuProgress.aired} aired</span>
-            </div>
-          </div>
-        {/if}
-      {:else if SUPPORTS.isTV && media}
-        <div class='tv-menu-header' aria-hidden='true'>
-          <div class='tv-menu-title' use:cutText={'.card-menu'}>{showName()}</div>
           {#if menuProgress}
-            <div class='mp-bar tv-mp-bar'>
-              {#if menuProgress.wRatio > 0}<span class='mp-seg watched' style='width: {menuProgress.wRatio * 100}%'></span>{/if}
+            <div class='menu-progress phone-sheet-progress' aria-label='Episode progress breakdown'>
+              <div class='mp-bar' aria-hidden='true'>
+                {#if menuProgress.wRatio > 0}<span class='mp-seg watched' style='width: {menuProgress.wRatio * 100}%'></span>{/if}
+                {#if menuProgress.rRatio > 0}<span class='mp-seg ready' style='width: {menuProgress.rRatio * 100}%'></span>{/if}
+                {#if menuProgress.mRatio > 0}<span class='mp-seg missing' style='width: {menuProgress.mRatio * 100}%'></span>{/if}
+              </div>
+              <div class='mp-stats'>
+                <span class='mp-stat' class:is-zero={menuProgress.watched === 0}><span class='mp-dot watched'></span><strong>{menuProgress.watched}</strong> watched</span>
+                <span class='mp-stat' class:is-zero={menuProgress.downloaded === 0}><span class='mp-dot ready'></span><strong>{menuProgress.downloaded}</strong> saved</span>
+                <span class='mp-stat' class:is-zero={menuProgress.missing === 0}><span class='mp-dot missing'></span><strong>{menuProgress.missing}</strong> missing</span>
+                {#if menuProgress.waiting > 0}
+                  <span class='mp-stat'><span class='mp-dot waiting'></span><strong>{menuProgress.waiting}</strong> waiting</span>
+                {/if}
+                <span class='mp-aired'>{menuProgress.aired} aired</span>
+              </div>
             </div>
-            <div class='mp-stats tv-mp-stats'>
-              <span class='mp-stat' class:is-zero={menuProgress.watched === 0}><span class='mp-dot watched'></span><strong>{menuProgress.watched}</strong> watched</span>
-              <span class='mp-aired'>{menuProgress.aired} aired</span>
-            </div>
-          {:else if rows?.openEpisode != null}
-            <div class='tv-menu-sub'>Episode {rows.openEpisode}{airedCount ? ` of ${airedCount}` : ''}</div>
-          {:else if airedCount}
-            <div class='tv-menu-sub'>{airedCount} aired episode{airedCount === 1 ? '' : 's'}</div>
           {/if}
+        </div>
+      {:else if SUPPORTS.isTV && media}
+        <div class='tv-menu-hero' aria-hidden='true'>
+          {#if bannerArt}
+            <img src={bannerArt} alt='' class='tv-menu-banner' />
+          {/if}
+          <div class='tv-menu-header'>
+            {#if posterArt}
+              <img src={posterArt} alt='' class='tv-menu-poster' />
+            {/if}
+            <div class='tv-menu-meta'>
+              <div class='tv-menu-title' use:cutText={'.card-menu'}>{showName()}</div>
+              {#if heroSubtitle}
+                <div class='tv-menu-sub'>
+                  {#if listStatus && statusColorMap[listStatus]}
+                    <span class='hero-status-dot' style:--dot-color={statusColorMap[listStatus]}></span>
+                  {/if}
+                  <span>{heroSubtitle}</span>
+                </div>
+              {/if}
+              {#if menuProgress}
+                <div class='mp-bar tv-mp-bar'>
+                  {#if menuProgress.wRatio > 0}<span class='mp-seg watched' style='width: {menuProgress.wRatio * 100}%'></span>{/if}
+                </div>
+                <div class='mp-stats tv-mp-stats'>
+                  <span class='mp-stat' class:is-zero={menuProgress.watched === 0}><span class='mp-dot watched'></span><strong>{menuProgress.watched}</strong> watched</span>
+                  <span class='mp-aired'>{menuProgress.aired} aired</span>
+                </div>
+              {/if}
+            </div>
+          </div>
         </div>
       {:else if menuProgress}
         <div class='menu-progress' aria-label='Episode progress breakdown'>
@@ -825,103 +1085,307 @@
         </div>
         <div class='menu-sep'></div>
       {/if}
-      <!-- A greyed row says why in the row itself, where a working row names its gesture (no hover-only text). -->
-      <!-- The owner's order (R433, updated by R539): Play the best one, Download the best one, Download missing episodes,
-           Download entire anime, then "Find downloads" (disabled "Watch online" placeholder removed per R539). -->
-      <button type='button' class='card-menu-item' on:click={streamBest} disabled={grabbing || rows.play.off}>
-        <Play size='1.8rem' class='menu-icon' />
-        <span class='menu-item-text' use:cutText>{rows.play.off && (rows.play.why === 'Completed' || rows.play.why === 'Caught up') ? 'Play next episode' : (rows.openEpisode != null ? `Play episode ${rows.openEpisode}` : 'Play the best one')}</span>
-        {#if rows.play.why}<span class='menu-gesture'>{rows.play.why}</span>{:else if !SUPPORTS.isTV && !$phoneLayout && gestures.play}<span class='menu-gesture'>{gestures.play}</span>{/if}
-      </button>
-      <!-- An Android TV streams and keeps nothing locally (owner rule R528); when a remote server is paired (item 2.51),
-           it offers sending the download there. -->
-      {#if !SUPPORTS.isTV || $remoteServerCanDownload}
+
+      {#if ($phoneLayout || SUPPORTS.isTV) && activePanel === 'download'}
+        <button type='button' class='card-menu-item menu-back' on:click={() => switchPanel('main')}>
+          <ArrowLeft size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Back</span>
+        </button>
+        <div class='menu-sep'></div>
         <button type='button' class='card-menu-item' on:click={downloadBest} disabled={grabbing || rows.download.off}>
           <Download size='1.8rem' class='menu-icon' />
           <span class='menu-item-text' use:cutText>{SUPPORTS.isTV ? (rows.downloadEpisode != null ? `Download episode ${rows.downloadEpisode} on ${$remoteServerLabel}` : `Download on ${$remoteServerLabel}`) : (rows.downloadEpisode != null ? `Download episode ${rows.downloadEpisode}` : 'Download the best one')}</span>
-          {#if rows.download.why}<span class='menu-gesture'>{rows.download.why}</span>{:else if !SUPPORTS.isTV && !$phoneLayout && gestures.download}<span class='menu-gesture'>{gestures.download}</span>{/if}
+          {#if rows.download.why}<span class='menu-gesture'>{rows.download.why}</span>{/if}
         </button>
-        {#if !SUPPORTS.isTV || $remoteServerCanDownload}
+        <button type='button' class='card-menu-item' on:click={downloadMissing} disabled={grabbing || rows.missing.off}>
+          <Download size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text' use:cutText>{SUPPORTS.isTV ? `Download missing on ${$remoteServerLabel}` : 'Download missing episodes'}</span>
+          {#if rows.missing.why}<span class='menu-gesture'>{rows.missing.why}</span>{/if}
+        </button>
+        {#if airedCount > 1}
+          <button type='button' class='card-menu-item' on:click={downloadEntireAnime} disabled={grabbing || isOffline || !airedCount}>
+            <Download size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text' use:cutText>{SUPPORTS.isTV ? `Download entire anime on ${$remoteServerLabel}` : 'Download entire anime'}</span>
+            {#if isOffline}<span class='menu-gesture'>Offline</span>{/if}
+          </button>
+        {/if}
+        <button type='button' class='card-menu-item' on:click={() => search()} disabled={grabbing || rows.find.off}>
+          <Search size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text' use:cutText>{rows.openEpisode != null ? `Find downloads for episode ${rows.openEpisode}` : 'Find downloads'}</span>
+          {#if rows.find.why}<span class='menu-gesture'>{rows.find.why}</span>{/if}
+        </button>
+        {#if hasDownloadExtras}
+          <div class='menu-sep'></div>
+          {#if hasWhenAvailable}
+            <button type='button' class='card-menu-item' on:click={toggleWhenAvailable}>
+              <Sparkles size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text'>{askedShow ? WHEN_AVAILABLE_WORDS.stopShow : WHEN_AVAILABLE_WORDS.ask}</span>
+            </button>
+          {/if}
+          {#if hasAutoGrabToggle}
+            <button type='button' class='card-menu-item' on:click={() => toggleAutoGrabForShow(!showEnabled)}>
+              <Sparkles size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text'>{showEnabled ? 'Stop automatic downloads for this show' : 'Download this show automatically'}</span>
+            </button>
+          {/if}
+          {#if hasLearnedGroup}
+            <button type='button' class='card-menu-item' on:click={resetGroupPreference}>
+              <RotateCcw size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text' use:cutText>Stop preferring {groupPref.group}</span>
+            </button>
+          {/if}
+          {#if hasShowOverride}
+            <button type='button' class='card-menu-item' on:click={openFixTheSearch}>
+              <SlidersHorizontal size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text'>Fix the search…</span>
+            </button>
+          {/if}
+        {/if}
+      {:else if ($phoneLayout || SUPPORTS.isTV) && activePanel === 'remove'}
+        <button type='button' class='card-menu-item menu-back' on:click={() => switchPanel('main')}>
+          <ArrowLeft size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Back</span>
+        </button>
+        <div class='menu-sep'></div>
+        <button type='button' class='card-menu-item' on:click={() => moveContinueStatus('PAUSED')}>
+          <Pause size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Move to Paused</span>
+          <span class='menu-gesture'>Keeps your progress</span>
+        </button>
+        <button type='button' class='card-menu-item' on:click={() => moveContinueStatus('DROPPED')}>
+          <Ban size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Move to Dropped</span>
+          <span class='menu-gesture'>Keeps your progress</span>
+        </button>
+        <div class='menu-sep'></div>
+        <button type='button' class='card-menu-item danger' on:click={removeEntryFromList}>
+          <Trash2 size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Remove from list</span>
+          <span class='menu-gesture'>Deletes entry</span>
+        </button>
+      {:else}
+        {#if $phoneLayout}
+          <div class='phone-play-wrap'>
+            <button type='button' class='ui-btn ui-btn-primary phone-play-cta' on:click={streamBest} disabled={grabbing || rows.play.off}>
+              <Play size='1.6rem' fill='currentColor' />
+              <span class='phone-play-label' use:cutText>{playRowLabel}</span>
+              {#if rows.play.why}<span class='phone-play-why'>{rows.play.why}</span>{/if}
+            </button>
+          </div>
+        {:else}
+          <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={streamBest} disabled={grabbing || rows.play.off}>
+            <Play size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text' use:cutText>{playRowLabel}</span>
+            {#if rows.play.why}<span class='menu-gesture'>{rows.play.why}</span>{:else if !SUPPORTS.isTV && gestures.play}<span class='menu-gesture'>{gestures.play}</span>{/if}
+          </button>
+        {/if}
+
+        {#if hasDownloadSubmenu}
+          <button
+            bind:this={downloadTriggerEl}
+            type='button'
+            class='card-menu-item'
+            class:submenu-open={desktopSubmenu === 'download'}
+            aria-haspopup='menu'
+            aria-expanded={desktopSubmenu === 'download' || activePanel === 'download'}
+            on:mouseenter={() => openDesktopSubmenu('download', downloadTriggerEl)}
+            on:mouseleave={scheduleCloseDesktopSubmenu}
+            on:keydown={(e) => onSubTriggerKey(e, 'download', downloadTriggerEl)}
+            on:click={onDownloadTriggerClick}
+          >
+            <Download size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>{SUPPORTS.isTV ? `Download on ${$remoteServerLabel}…` : 'Download…'}</span>
+            {#if isOffline}<span class='menu-gesture'>Offline</span>{/if}
+            <ChevronRight size='1.6rem' class='menu-chevron' />
+          </button>
+        {:else}
+          <button type='button' class='card-menu-item' on:click={() => search()} disabled={grabbing || rows.find.off}>
+            <Search size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text' use:cutText>{rows.openEpisode != null ? `Find releases for episode ${rows.openEpisode}` : 'Find releases'}</span>
+            {#if rows.find.why}<span class='menu-gesture'>{rows.find.why}</span>{/if}
+          </button>
+        {/if}
+
+        <div class='menu-sep'></div>
+        <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={openDetails}>
+          <Info size='1.8rem' class='menu-icon' />
+          <span class='menu-item-text'>Open details</span>
+          {#if !SUPPORTS.isTV && !$phoneLayout && gestures.details}<span class='menu-gesture'>{gestures.details}</span>{/if}
+        </button>
+        {#if canEditList}
+          <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={openEditList}>
+            <PencilLine size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>{resolvedEntry ? 'Edit list…' : 'Add to list…'}</span>
+            {#if listStatusLabel && !$phoneLayout && !SUPPORTS.isTV}<span class='menu-gesture'>{listStatusLabel}</span>{/if}
+          </button>
+        {/if}
+        {#if hasAirDates(media)}
+          <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={showAirDates}>
+            <CalendarDays size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>Air dates</span>
+          </button>
+        {/if}
+        {#if canNote}
+          <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={editNote}>
+            <StickyNote size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>{noteNow ? 'Edit note…' : 'Add note…'}</span>
+            {#if noteNow}<span class='menu-gesture'>{shortNote(noteNow)}</span>{/if}
+          </button>
+          {#if !noteNow}
+            {#each quickNotes as item (item.key)}
+              <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={() => quickNote(item.label)}>
+                <StickyNote size='1.8rem' class='menu-icon menu-icon-quiet' />
+                <span class='menu-item-text' use:cutText>Note: {shortNote(item.label)}</span>
+              </button>
+            {/each}
+          {/if}
+          {#if !hideCalendarItem}
+            <button type='button' class='card-menu-item' on:mouseenter={closeDesktopSubmenu} on:click={editSchedule}>
+              <CalendarPlus size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text'>{hasSchedule ? 'Edit schedule…' : 'Add to calendar…'}</span>
+            </button>
+          {/if}
+        {/if}
+
+        {#if !hasDownloadSubmenu && (hasLearnedGroup || hasShowOverride)}
+          {#if hasLearnedGroup}
+            <button type='button' class='card-menu-item' on:click={resetGroupPreference}>
+              <RotateCcw size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text' use:cutText>Stop preferring {groupPref.group}</span>
+            </button>
+          {/if}
+          {#if hasShowOverride}
+            <button type='button' class='card-menu-item' on:click={openFixTheSearch}>
+              <SlidersHorizontal size='1.8rem' class='menu-icon' />
+              <span class='menu-item-text'>Fix the search…</span>
+            </button>
+          {/if}
+        {/if}
+
+        {#if $$slots.extra}
+          <div class='menu-sep'></div>
+          <slot name='extra' {close} />
+        {/if}
+
+        {#if canRemoveFromContinue}
+          <div class='menu-sep'></div>
+          <button
+            bind:this={removeTriggerEl}
+            type='button'
+            class='card-menu-item danger'
+            class:submenu-open={desktopSubmenu === 'remove'}
+            aria-haspopup='menu'
+            aria-expanded={desktopSubmenu === 'remove' || activePanel === 'remove'}
+            on:mouseenter={() => openDesktopSubmenu('remove', removeTriggerEl)}
+            on:mouseleave={scheduleCloseDesktopSubmenu}
+            on:keydown={(e) => onSubTriggerKey(e, 'remove', removeTriggerEl)}
+            on:click={onRemoveTriggerClick}
+          >
+            <Trash2 size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>Remove from Continue Watching</span>
+            <ChevronRight size='1.6rem' class='menu-chevron' />
+          </button>
+        {/if}
+      {/if}
+    </div>
+
+    {#if !$phoneLayout && !SUPPORTS.isTV && desktopSubmenu}
+      <div
+        bind:this={subEl}
+        class='card-menu card-submenu'
+        style:left={`${subX}px`}
+        style:top={`${subY}px`}
+        role='menu'
+        on:mouseenter={clearSubTimer}
+        on:mouseleave={scheduleCloseDesktopSubmenu}
+      >
+        {#if desktopSubmenu === 'download'}
+          <button type='button' class='card-menu-item' on:click={downloadBest} disabled={grabbing || rows.download.off}>
+            <Download size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text' use:cutText>{rows.downloadEpisode != null ? `Download episode ${rows.downloadEpisode}` : 'Download the best one'}</span>
+            {#if rows.download.why}<span class='menu-gesture'>{rows.download.why}</span>{:else if gestures.download}<span class='menu-gesture'>{gestures.download}</span>{/if}
+          </button>
           <button type='button' class='card-menu-item' on:click={downloadMissing} disabled={grabbing || rows.missing.off}>
             <Download size='1.8rem' class='menu-icon' />
-            <span class='menu-item-text' use:cutText>{SUPPORTS.isTV ? `Download missing on ${$remoteServerLabel}` : 'Download missing episodes'}</span>
+            <span class='menu-item-text' use:cutText>Download missing episodes</span>
             {#if rows.missing.why}<span class='menu-gesture'>{rows.missing.why}</span>{/if}
           </button>
           {#if airedCount > 1}
             <button type='button' class='card-menu-item' on:click={downloadEntireAnime} disabled={grabbing || isOffline || !airedCount}>
               <Download size='1.8rem' class='menu-icon' />
-              <span class='menu-item-text' use:cutText>{SUPPORTS.isTV ? `Download entire anime on ${$remoteServerLabel}` : 'Download entire anime'}</span>
+              <span class='menu-item-text' use:cutText>Download entire anime</span>
               {#if isOffline}<span class='menu-gesture'>Offline</span>{/if}
             </button>
           {/if}
-        {/if}
-      {/if}
-      <button type='button' class='card-menu-item' on:click={() => search()} disabled={grabbing || rows.find.off}>
-        <Search size='1.8rem' class='menu-icon' />
-        <span class='menu-item-text' use:cutText>{rows.openEpisode != null ? `${SUPPORTS.isTV && !$remoteServerCanDownload ? 'Find releases' : 'Find downloads'} for episode ${rows.openEpisode}` : (SUPPORTS.isTV && !$remoteServerCanDownload ? 'Find releases' : 'Find downloads')}</span>
-        {#if rows.find.why}<span class='menu-gesture'>{rows.find.why}</span>{:else if !SUPPORTS.isTV && !$phoneLayout && gestures.search}<span class='menu-gesture'>{gestures.search}</span>{/if}
-      </button>
-      <div class='menu-sep'></div>
-      <button type='button' class='card-menu-item' on:click={openDetails}>
-        <span class='menu-item-text'>Open details</span>
-        {#if !SUPPORTS.isTV && !$phoneLayout && gestures.details}<span class='menu-gesture'>{gestures.details}</span>{/if}
-      </button>
-      {#if hasAirDates(media)}
-        <button type='button' class='card-menu-item' on:click={showAirDates}>
-          <span class='menu-item-text'>Air dates</span>
-        </button>
-      {/if}
-      {#if canNote}
-        <button type='button' class='card-menu-item' on:click={editNote}>
-          <span class='menu-item-text'>{noteNow ? 'Edit note…' : 'Add note…'}</span>
-          {#if noteNow}<span class='menu-gesture'>{shortNote(noteNow)}</span>{/if}
-        </button>
-        {#if !noteNow}
-          {#each quickNotes as item (item.key)}
-            <button type='button' class='card-menu-item' on:click={() => quickNote(item.label)}>
-              <span class='menu-item-text' use:cutText>Note: {shortNote(item.label)}</span>
-            </button>
-          {/each}
-        {/if}
-        {#if !hideCalendarItem}
-          <button type='button' class='card-menu-item' on:click={editSchedule}>
-            <span class='menu-item-text'>{hasSchedule ? 'Edit schedule…' : 'Add to calendar…'}</span>
+          <button type='button' class='card-menu-item' on:click={() => search()} disabled={grabbing || rows.find.off}>
+            <Search size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text' use:cutText>{rows.openEpisode != null ? `Find downloads for episode ${rows.openEpisode}` : 'Find downloads'}</span>
+            {#if rows.find.why}<span class='menu-gesture'>{rows.find.why}</span>{:else if gestures.search}<span class='menu-gesture'>{gestures.search}</span>{/if}
+          </button>
+          {#if hasDownloadExtras}
+            <div class='menu-sep'></div>
+            {#if hasWhenAvailable}
+              <button type='button' class='card-menu-item' on:click={toggleWhenAvailable}>
+                <Sparkles size='1.8rem' class='menu-icon' />
+                <span class='menu-item-text'>{askedShow ? WHEN_AVAILABLE_WORDS.stopShow : WHEN_AVAILABLE_WORDS.ask}</span>
+              </button>
+            {/if}
+            {#if hasAutoGrabToggle}
+              <button type='button' class='card-menu-item' on:click={() => toggleAutoGrabForShow(!showEnabled)}>
+                <Sparkles size='1.8rem' class='menu-icon' />
+                <span class='menu-item-text'>{showEnabled ? 'Stop automatic downloads for this show' : 'Download this show automatically'}</span>
+              </button>
+            {/if}
+            {#if hasLearnedGroup}
+              <button type='button' class='card-menu-item' on:click={resetGroupPreference}>
+                <RotateCcw size='1.8rem' class='menu-icon' />
+                <span class='menu-item-text' use:cutText>Stop preferring {groupPref.group}</span>
+              </button>
+            {/if}
+            {#if hasShowOverride}
+              <button type='button' class='card-menu-item' on:click={openFixTheSearch}>
+                <SlidersHorizontal size='1.8rem' class='menu-icon' />
+                <span class='menu-item-text'>Fix the search…</span>
+              </button>
+            {/if}
+          {/if}
+        {:else if desktopSubmenu === 'remove'}
+          <button type='button' class='card-menu-item' on:click={() => moveContinueStatus('PAUSED')}>
+            <Pause size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>Move to Paused</span>
+            <span class='menu-gesture'>Keeps progress</span>
+          </button>
+          <button type='button' class='card-menu-item' on:click={() => moveContinueStatus('DROPPED')}>
+            <Ban size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>Move to Dropped</span>
+            <span class='menu-gesture'>Keeps progress</span>
+          </button>
+          <div class='menu-sep'></div>
+          <button type='button' class='card-menu-item danger' on:click={removeEntryFromList}>
+            <Trash2 size='1.8rem' class='menu-icon' />
+            <span class='menu-item-text'>Remove from list</span>
+            <span class='menu-gesture'>Deletes entry</span>
           </button>
         {/if}
-      {/if}
-      {#if KEEPS_DOWNLOAD_RECORDS && (askedShow || (!coveredShow && !refusedShow))}
-        <button type='button' class='card-menu-item' on:click={toggleWhenAvailable}>
-          <span class='menu-item-text'>{askedShow ? WHEN_AVAILABLE_WORDS.stopShow : WHEN_AVAILABLE_WORDS.ask}</span>
-        </button>
-      {/if}
-      <!-- A show's own switch means something only while automatic downloads are on as a whole: with them off it changed
-           nothing and still said "Automatic downloads on for this show" (half-built audit HB10). "Download when available"
-           above is the offer that works then. -->
-      {#if KEEPS_DOWNLOAD_RECORDS && $seasonalSettings.autoGrab}
-        <button type='button' class='card-menu-item' on:click={() => toggleAutoGrabForShow(!showEnabled)}>
-          <span class='menu-item-text'>{showEnabled ? 'Stop automatic downloads for this show' : 'Download this show automatically'}</span>
-        </button>
-      {/if}
-      <!-- Sits next to Fix the search because it answers the same question ("why did it
-           pick that?"), and naming the group in the label means the user does not have to
-           open a panel to find out what they are about to clear. -->
-      {#if hasLearnedGroup}
-        <button type='button' class='card-menu-item' on:click={resetGroupPreference}>
-          <span class='menu-item-text' use:cutText>Stop preferring {groupPref.group}</span>
-        </button>
-      {/if}
-      {#if hasShowOverride}
-        <button type='button' class='card-menu-item' on:click={openFixTheSearch}><span class='menu-item-text'>Fix the search…</span></button>
-      {/if}
-      {#if $$slots.extra}
-        <div class='menu-sep'></div>
-        <slot name='extra' {close} />
-      {/if}
-    </div>
+      </div>
+    {/if}
   </div>
 {/if}
 
 <style>
+  .card-menu-item.submenu-open:not(:disabled) {
+    background: hsla(var(--white-color-hsl), 0.08);
+  }
+  .card-menu-item.danger.submenu-open:not(:disabled) {
+    background: hsla(var(--danger-fill-hsl), 0.22);
+    color: hsl(var(--white-color-hsl));
+  }
+  .card-menu :global(.menu-icon-quiet) {
+    opacity: 0.52;
+  }
+  .card-submenu {
+    z-index: 2;
+  }
   .phone-action-layer .menu-backdrop {
     background: hsla(var(--black-color-hsl), 0.62) !important;
     opacity: 0;
@@ -946,15 +1410,16 @@
     min-width: 0 !important;
     max-width: 520px !important;
     margin: 0 auto !important;
-    max-height: min(76vh, calc(100vh - max(var(--safe-area-top, 0px), 24px))) !important;
+    max-height: min(82vh, calc(100vh - max(var(--safe-area-top, 0px), 24px))) !important;
     overflow-y: auto;
+    overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
     background: var(--phone-sheet, var(--dark-color-light)) !important;
     border: 0 !important;
     border-radius: 1rem 1rem 0 0 !important;
     padding: 0 calc(16px + max(0px, calc(max(var(--safe-area-right, 0px), var(--safe-area-navigation-right, 0px)) - max(0px, 100vw - 520px) / 2))) 0 calc(16px + max(0px, calc(var(--safe-area-left, 0px) - max(0px, 100vw - 520px) / 2))) !important;
     box-shadow: inset 0 1px 0 var(--phone-hairline, hsla(var(--white-color-hsl), 0.07)), 0 -10px 30px hsla(var(--black-color-hsl), 0.55) !important;
-    gap: 4px !important;
+    gap: 2px !important;
     transform: translate3d(0, 100%, 0);
     transition: transform 300ms cubic-bezier(0.32, 0.72, 0, 1);
   }
@@ -966,7 +1431,7 @@
   }
   @supports (height: 100dvh) {
     .card-menu.phone-action-sheet {
-      max-height: min(76dvh, calc(100dvh - max(var(--safe-area-top, 0px), 24px))) !important;
+      max-height: min(82dvh, calc(100dvh - max(var(--safe-area-top, 0px), 24px))) !important;
     }
   }
   @media (max-height: 500px) and (orientation: landscape) {
@@ -993,10 +1458,36 @@
     top: 0;
     z-index: 2;
     flex-shrink: 0;
+    margin: 0 -16px;
+    padding: 0 16px;
     background: var(--phone-sheet, var(--dark-color-light));
     touch-action: none;
   }
+  .phone-sheet-hero {
+    position: relative;
+    margin: 0 -16px;
+    padding: 0 16px;
+    border-radius: 1rem 1rem 0 0;
+    overflow: hidden;
+  }
+  .phone-sheet-banner {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 26%;
+    opacity: 0.42;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(to bottom, hsla(var(--black-color-hsl), 0.92) 0%, hsla(var(--black-color-hsl), 0.42) 64%, transparent 100%);
+    mask-image: linear-gradient(to bottom, hsla(var(--black-color-hsl), 0.92) 0%, hsla(var(--black-color-hsl), 0.42) 64%, transparent 100%);
+  }
   .phone-sheet-handle-wrap {
+    position: relative;
+    z-index: 1;
     padding: 10px 0 8px;
     display: flex;
     justify-content: center;
@@ -1006,43 +1497,83 @@
   .phone-sheet-handle {
     width: 38px;
     height: 4px;
-    border-radius: 0.4rem;
-    background: hsla(var(--white-color-hsl), 0.24);
+    border-radius: 999px;
+    background: hsla(var(--white-color-hsl), 0.36);
   }
   .phone-sheet-header {
+    position: relative;
+    z-index: 1;
     display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 4px 0 10px;
-    margin-bottom: 4px;
+    align-items: flex-end;
+    gap: 14px;
+    padding: 4px 0 12px;
   }
   .phone-sheet-poster {
-    width: 34px;
-    height: 48px;
+    width: 58px;
+    height: 84px;
     border-radius: var(--media-radius, 0px);
     object-fit: cover;
     flex-shrink: 0;
+    box-shadow: 0 4px 16px hsla(var(--black-color-hsl), 0.55);
   }
   .phone-sheet-meta {
     min-width: 0;
     flex: 1 1 auto;
+    padding-bottom: 2px;
   }
   .phone-sheet-title {
-    font-size: 14px;
-    line-height: 18px;
+    font-size: 16px;
+    line-height: 20px;
     font-weight: 700;
-    color: hsla(var(--white-color-hsl), 0.94);
+    color: hsl(var(--white-color-hsl));
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    text-wrap: balance;
   }
   .phone-sheet-sub {
-    font-size: 12px;
-    line-height: 16px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    line-height: 17px;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
-    color: hsla(var(--white-color-hsl), 0.56);
-    margin-top: 2px;
+    color: hsla(var(--white-color-hsl), 0.72);
+    margin-top: 4px;
+  }
+  .hero-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--dot-color);
+  }
+  .phone-play-wrap {
+    padding: 8px 0 6px;
+    flex-shrink: 0;
+  }
+  .phone-play-cta {
+    width: 100%;
+    --ui-btn-height: 44px;
+    --ui-btn-px: 14px;
+    --ui-btn-gap: 8px;
+    --ui-btn-font-size: 14.5px;
+    --ui-btn-font-weight: 700;
+    --ui-btn-radius: var(--base-border-radius, 0.4rem);
+  }
+  .phone-play-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .phone-play-why {
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0.72;
   }
   .phone-action-sheet :global(.card-menu-item) {
     min-height: 44px !important;
@@ -1050,8 +1581,7 @@
     border-radius: 0.4rem !important;
     font-size: 14px !important;
     font-weight: 600;
-    flex-wrap: wrap;
-    row-gap: 2px !important;
+    flex-wrap: nowrap;
     column-gap: 12px !important;
     transition: background-color 0.12s ease !important;
   }
@@ -1064,42 +1594,88 @@
     width: 18px !important;
     height: 18px !important;
   }
+  .phone-action-sheet :global(.menu-chevron) {
+    width: 16px !important;
+    height: 16px !important;
+  }
   .phone-action-sheet :global(.menu-gesture) {
-    flex: 1 1 100% !important;
-    min-width: 0;
-    white-space: normal !important;
+    margin-left: 8px !important;
     font-size: 12px !important;
     line-height: 16px !important;
-    margin-left: 0 !important;
-  }
-  .phone-action-sheet :global(.menu-icon ~ .menu-gesture) {
-    flex-basis: calc(100% - 30px) !important;
-    margin-left: 30px !important;
   }
   .phone-action-sheet :global(.menu-sep) {
-    margin: 6px 4px !important;
+    margin: 5px 4px !important;
     background: var(--phone-hairline, hsla(var(--white-color-hsl), 0.07)) !important;
   }
-  .tv-menu-header {
-    padding: 0.5rem 1.2rem 0.9rem;
-    margin-bottom: 0.45rem;
+
+  /* Android TV Details-inspired menu hero (static artwork fade, zero blur/transitions). */
+  .card-menu.tv-action-menu {
+    min-width: 34rem;
+    max-width: min(44rem, calc(100vw - 4rem));
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .tv-menu-hero {
+    position: relative;
+    flex-shrink: 0;
+    margin: -0.9rem -0.9rem 0.45rem;
+    padding: 1.2rem 1.3rem 1.05rem;
+    border-radius: var(--ctx-menu-radius, 0.8rem) var(--ctx-menu-radius, 0.8rem) 0 0;
+    overflow: hidden;
     border-bottom: 1px solid hsla(var(--white-color-hsl), 0.1);
-    max-width: 34rem;
+  }
+  .tv-menu-banner {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 26%;
+    opacity: 0.3;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(to bottom, hsla(var(--black-color-hsl), 0.9) 0%, hsla(var(--black-color-hsl), 0.38) 65%, transparent 100%);
+    mask-image: linear-gradient(to bottom, hsla(var(--black-color-hsl), 0.9) 0%, hsla(var(--black-color-hsl), 0.38) 65%, transparent 100%);
+  }
+  .tv-menu-header {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 1.3rem;
+  }
+  .tv-menu-poster {
+    width: 5.6rem;
+    height: 8rem;
+    border-radius: var(--media-radius, 0px);
+    object-fit: cover;
+    flex-shrink: 0;
+    box-shadow: 0 4px 16px hsla(var(--black-color-hsl), 0.55);
+  }
+  .tv-menu-meta {
+    min-width: 0;
+    flex: 1 1 auto;
   }
   .tv-menu-title {
-    font-size: 1.55rem;
+    font-size: 1.65rem;
     font-weight: 700;
-    line-height: 1.25;
+    line-height: 1.22;
     color: hsl(var(--white-color-hsl));
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .tv-menu-sub {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
     font-size: 1.25rem;
     font-variant-numeric: tabular-nums;
-    color: hsla(var(--white-color-hsl), 0.62);
-    margin-top: 0.2rem;
+    color: hsla(var(--white-color-hsl), 0.72);
+    margin-top: 0.3rem;
   }
   .menu-progress {
     display: flex;
@@ -1111,7 +1687,7 @@
   }
   .menu-progress.phone-sheet-progress {
     padding: 0 0 10px;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
     border-bottom: 1px solid var(--phone-hairline, hsla(var(--white-color-hsl), 0.07));
     gap: 6px;
   }
@@ -1123,8 +1699,8 @@
     margin-top: 0.55rem;
   }
   .tv-mp-stats {
-    margin-top: 0.45rem;
-    font-size: 1.25rem;
+    margin-top: 0.4rem;
+    font-size: 1.2rem;
   }
   .mp-bar {
     display: flex;

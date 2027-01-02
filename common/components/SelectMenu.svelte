@@ -393,16 +393,16 @@
   :global(:root.tv) .menu-main:not(:disabled):focus,
   :global(:root.gamepad-nav) .menu-main:not(:disabled):focus {
     outline: none !important;
-    background: var(--tv-surface-focus) !important;
-    color: var(--tv-ink-focus) !important;
+    background: var(--tv-input-focus-bg) !important;
+    color: var(--white-color) !important;
     border-color: transparent !important;
-    box-shadow: var(--tv-shadow-pill) !important;
+    box-shadow: inset 0 0 0 1px var(--hairline-focus) !important;
     transform: none !important;
   }
   :global(:root.tv) .menu-main:not(:disabled):focus :global(svg),
   :global(:root.tv) .menu-main:not(:disabled):focus :global(span),
   :global(:root.gamepad-nav) .menu-main:not(:disabled):focus :global(svg),
   :global(:root.gamepad-nav) .menu-main:not(:disabled):focus :global(span) {
-    color: var(--tv-ink-focus) !important;
+    color: var(--white-color) !important;
   }
 </style>
