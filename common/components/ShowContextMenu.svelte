@@ -76,6 +76,7 @@
 
   let menuX = 0
   let menuY = 0
+  let lastOpenCoords = { clientX: 0, clientY: 0 }
   let menuEl = null
   let menuLayerEl = null
 
@@ -398,11 +399,12 @@
   })
 
   /** Open the menu at a mouse event's position (a card's `contextmenu`). */
-  export async function open (e) {
+  export async function open (e, opts = {}) {
     e?.preventDefault?.()
     e?.stopPropagation?.()
-    const clientX = e?.clientX ?? 0
-    const clientY = e?.clientY ?? 0
+    const clientX = e?.clientX ?? lastOpenCoords.clientX ?? 0
+    const clientY = e?.clientY ?? lastOpenCoords.clientY ?? 0
+    lastOpenCoords = { clientX, clientY }
     menuX = clientX
     menuY = clientY
     activePanel = 'main'
@@ -412,7 +414,7 @@
     try { quickNotes = getKnownNoteLabels([], { limit: QUICK_NOTES }) } catch { quickNotes = [] }
     // Whether the show is on "My calendar", read when the menu opens.
     try { hasSchedule = hasWatchPlan(media?.id) } catch { hasSchedule = false }
-    menuByKeys = openedByKeys()
+    menuByKeys = opts.byKeys ?? openedByKeys()
     if ($phoneLayout) {
       try { navigator.vibrate?.(18) } catch {}
     }
@@ -772,9 +774,13 @@
 
   async function openEditList () {
     const targetMedia = media
+    const returnToMenu = SUPPORTS.isTV || menuByKeys
+    const coords = { ...lastOpenCoords }
     close()
     await tick()
-    openListEditor(targetMedia)
+    openListEditor(targetMedia, {
+      onBack: returnToMenu ? () => open(coords, { byKeys: true }) : null
+    })
   }
 
   /** Moves a Continue Watching show to Paused or Dropped while keeping its progress and score intact. @param {'PAUSED' | 'DROPPED'} nextStatus */
@@ -858,9 +864,13 @@
   /** The show's episodes with the day each aired or airs, and the weeks that had none (owner 2026-11-11). */
   async function showAirDates () {
     const targetMedia = media
+    const returnToMenu = SUPPORTS.isTV || menuByKeys
+    const coords = { ...lastOpenCoords }
     close()
     await tick()
-    openAirDates(targetMedia)
+    openAirDates(targetMedia, {
+      onBack: returnToMenu ? () => open(coords, { byKeys: true }) : null
+    })
   }
 
   function toggleAutoGrabForShow (enabled) {
@@ -894,9 +904,13 @@
   $: noteNow = canNote ? ($notesVersion, parseAnimeNote(liveNoteOf(media)).label) : ''
   async function editNote () {
     const targetMedia = media
+    const returnToMenu = SUPPORTS.isTV || menuByKeys
+    const coords = { ...lastOpenCoords }
     close()
     await tick()
-    openNoteEditor(targetMedia)
+    openNoteEditor(targetMedia, {
+      onBack: returnToMenu ? () => open(coords, { byKeys: true }) : null
+    })
   }
   let hasSchedule = false
   async function editSchedule () {

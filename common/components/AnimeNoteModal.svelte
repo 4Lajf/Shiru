@@ -70,9 +70,9 @@
   $: composed = composeAnimeNote(label, details)
   $: canSave = !saving && (hadNote || !!composed)
 
-  function close () {
+  function close ({ back = false } = {}) {
     if (saving) return
-    closeNoteEditor()
+    closeNoteEditor({ back })
   }
 
   /** @param {string} text the whole note; '' takes it away */
@@ -142,12 +142,12 @@
     if (!open || event.key !== 'Escape') return
     event.stopImmediatePropagation()
     event.preventDefault()
-    close()
+    close({ back: true })
   }
 
   let unregBack = null
   $: if (open) {
-    if (!unregBack) unregBack = registerBackOverlay(() => { close(); return true })
+    if (!unregBack) unregBack = registerBackOverlay(() => { close({ back: true }); return true })
   } else if (unregBack) {
     unregBack()
     unregBack = null

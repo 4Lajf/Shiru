@@ -32,6 +32,8 @@
   export let inline = false
   /** When true, hides the redundant card border/title/close button because a parent dialog header supplies them. */
   export let embedded = false
+  /** Optional callback invoked when the inline editor closes (`'save' | 'delete' | 'cancel' | 'back' | 'close'`). */
+  export let onClose = null
   /** Optional favourite toggle handler supplied by DetailsModal so local modal state stays in sync. */
   export let onFavourite = null
 
@@ -186,9 +188,10 @@
     original = { ...from, lists: ticked(from.customLists).join('\n') }
   }
 
-  function closeEditor () {
+  function closeEditor (reason = 'close') {
     open = false
-    if (SUPPORTS.isTV || (typeof document !== 'undefined' && document.documentElement?.classList?.contains('gamepad-nav'))) {
+    onClose?.(reason)
+    if (!embedded && (SUPPORTS.isTV || (typeof document !== 'undefined' && document.documentElement?.classList?.contains('gamepad-nav')))) {
       requestAnimationFrame(() => {
         document.getElementById('list-btn')?.focus({ preventScroll: true })
       })
@@ -197,14 +200,14 @@
 
   async function toggleModal (state) {
     if (state.save || state.delete) {
-      closeEditor()
+      closeEditor(state.save ? 'save' : 'delete')
       if (state.save) {
         await saveEntry()
       } else if (state.delete) {
         await deleteEntry()
       }
     } else if (open || state.toggle === false) {
-      closeEditor()
+      closeEditor('cancel')
     } else {
       open = true
     }
@@ -375,47 +378,38 @@
       const syncScore = touched.has('score') // both read now: the editor can be opened on another show while this one is saved
       const now = { status, episode, scoreRaw, repeat, startDate, finishDate, notes, isPrivate, customLists }
       const edit = { original, touched, guessed, known, ani, entry: filledFrom, gone }
-      const changed = !media?.mediaListEntry || gone || status !== original.status || episode !== original.episode || scoreRaw !== original.scoreRaw || repeat !== original.repeat ||
-        startDate !== original.startDate || finishDate !== original.finishDate ||
-        notes !== original.notes || isPrivate !== original.isPrivate || ticked(customLists).join('\n') !== original.lists
       const scoreText = scoreWords(scoreRaw)
       const description = `Title: ${anilistClient.title(media)}\nStatus: ${Helper.statusName[status]}\nEpisode: ${episode} / ${totalEpisodes}${scoreText ? `\nYour Score: ${scoreText}` : ''}`
-      if (changed) {
-        // Saved before the account's entry was read: it is waited for a moment. Without it, what was not touched is left out.
-        const ticks = toggled
-        const show = isEpisodeByStatus && { total: maxEpisodes, isFinished: media?.status === 'FINISHED' } // read now, as `syncScore`
-        const live = edit.known.fresh ? null : await Promise.race([reading, new Promise((resolve) => setTimeout(() => resolve(null), 5_000))])
-        if (live?.known && !live.entry) { // on no list: saved whole
-          edit.known = knownParts(null, { fresh: true })
-          edit.gone = edit.entry
-        }
-        if (show && live?.known) {
-          const from = live.entry || edit.entry
-          const own = statusEpisode(now.status, from, show)
-          now.episode = own ?? (Number(from?.progress) || 0)
-          if (own == null) edit.touched = new Set([...edit.touched].filter((field) => field !== 'episode'))
-        }
-        let { variables, waiting } = editorVariables(media, now, edit)
-        if (waiting) {
-          if (live?.known) variables = addWaiting(variables, waiting, live.entry, waiting.lists ? listsWith(live.entry, ticks) : [])
-          else variables = addUnread(variables, waiting, edit.known, now.customLists)
-          if (!live?.known && waiting.lists && !edit.known.lists) toast.warning('Your custom lists were not changed', { description: 'AniList did not say which lists this show is on. Try again in a moment.', duration: 9000 })
-        }
-        const res = await Helper.entry(media, variables)
-        printToast(res, description, true, false)
-        const primarySaveOk = Boolean(res?.data?.SaveMediaListEntry && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
-        if (primarySaveOk) { // handle profile syncing
-          await Helper.syncLinkedProfiles(media, variables, {
-            syncScore,
-            score10: Math.round(score100 / 10),
-            scoreRaw: score100,
-            onResult: (res, profile) => printToast(res, description, true, profile)
-          })
-        }
-      } else {
-        toast.warning('No Changes to List', {
-          description,
-          duration: 6000
+      // Always persist on Save even if no field values changed (owner preference).
+      const ticks = toggled
+      const show = isEpisodeByStatus && { total: maxEpisodes, isFinished: media?.status === 'FINISHED' } // read now, as `syncScore`
+      const live = edit.known.fresh ? null : await Promise.race([reading, new Promise((resolve) => setTimeout(() => resolve(null), 5_000))])
+      if (live?.known && !live.entry) { // on no list: saved whole
+        edit.known = knownParts(null, { fresh: true })
+        edit.gone = edit.entry
+      }
+      if (show && live?.known) {
+        const from = live.entry || edit.entry
+        const own = statusEpisode(now.status, from, show)
+        now.episode = own ?? (Number(from?.progress) || 0)
+        if (own == null) edit.touched = new Set([...edit.touched].filter((field) => field !== 'episode'))
+      }
+      let { variables, waiting } = editorVariables(media, now, edit)
+      if (!variables.status) variables.status = now.status
+      if (waiting) {
+        if (live?.known) variables = addWaiting(variables, waiting, live.entry, waiting.lists ? listsWith(live.entry, ticks) : [])
+        else variables = addUnread(variables, waiting, edit.known, now.customLists)
+        if (!live?.known && waiting.lists && !edit.known.lists) toast.warning('Your custom lists were not changed', { description: 'AniList did not say which lists this show is on. Try again in a moment.', duration: 9000 })
+      }
+      const res = await Helper.entry(media, variables)
+      printToast(res, description, true, false)
+      const primarySaveOk = Boolean(res?.data?.SaveMediaListEntry && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
+      if (primarySaveOk) { // handle profile syncing
+        await Helper.syncLinkedProfiles(media, variables, {
+          syncScore,
+          score10: Math.round(score100 / 10),
+          scoreRaw: score100,
+          onResult: (res, profile) => printToast(res, description, true, profile)
         })
       }
     } else {
@@ -470,7 +464,7 @@
   // With the calendar or the status menu open, Escape closes that and the editor stays. Ctrl + Enter saves from any field.
   let unregBack = null
   $: if (inline && open) {
-    if (!unregBack) unregBack = registerBackOverlay(() => { if (!escapePopover()) closeEditor(); return true })
+    if (!unregBack) unregBack = registerBackOverlay(() => { if (!escapePopover()) closeEditor('back'); return true })
   } else if (unregBack) {
     unregBack()
     unregBack = null
@@ -482,7 +476,7 @@
     if (event.key === 'Escape') {
       event.stopImmediatePropagation()
       event.preventDefault()
-      if (!escapePopover()) closeEditor()
+      if (!escapePopover()) closeEditor('back')
     } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && canSave) {
       event.stopImmediatePropagation()
       event.preventDefault()

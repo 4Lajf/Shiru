@@ -1,5 +1,4 @@
 <script>
-  import { onDestroy } from 'svelte'
   import { X } from 'lucide-svelte'
   import DialogShell from '@/components/DialogShell.svelte'
   import Scoring from '@/components/Scoring.svelte'
@@ -8,27 +7,12 @@
   import { formatMap } from '@/modules/anime/anime.js'
   import { mediaCache, fromCache } from '@/modules/cache.js'
   import Helper from '@/modules/providers/helper.js'
-  import { listEditorMedia, closeListEditor } from '@/modules/listEditorPanel.js'
+  import { listEditorState, closeListEditor } from '@/modules/listEditorPanel.js'
   import { cutText } from '@/modules/lib/cutText.js'
 
-  let editorOpen = false
-  let lastMediaId = null
-
-  $: rawMedia = $listEditorMedia
+  $: rawMedia = $listEditorState?.media || null
   $: liveMedia = rawMedia ? fromCache($mediaCache, mediaCache.value[rawMedia.id] ?? rawMedia) : null
   $: open = Boolean(liveMedia?.id)
-
-  $: if (liveMedia?.id && liveMedia.id !== lastMediaId) {
-    lastMediaId = liveMedia.id
-    editorOpen = true
-  } else if (!liveMedia?.id && lastMediaId !== null) {
-    lastMediaId = null
-    editorOpen = false
-  }
-
-  $: if (open && !editorOpen) {
-    closeListEditor()
-  }
 
   $: title = liveMedia ? (anilistClient.title(liveMedia) || 'This show') : ''
   $: listSourceLabel = Helper.isAniAuth() ? 'AniList' : (Helper.isMalAuth() ? 'MyAnimeList' : 'Local list')
@@ -38,14 +22,9 @@
   $: bannerArt = liveMedia?.bannerImage || liveMedia?.coverImage?.extraLarge || liveMedia?.coverImage?.large || ''
   $: posterArt = [liveMedia?.coverImage?.large, liveMedia?.coverImage?.medium, './no_image_cover.jpg']
 
-  function close () {
-    editorOpen = false
-    closeListEditor()
+  function close (reason = 'close') {
+    closeListEditor({ back: reason === 'back' })
   }
-
-  onDestroy(() => {
-    editorOpen = false
-  })
 </script>
 
 {#if open && liveMedia}
@@ -59,7 +38,7 @@
     overflowHidden={true}
     padless={true}
     dialogClass='list-entry-modal'
-    onScrimClick={close}
+    onScrimClick={() => close('scrim')}
   >
     <header class='le-head'>
       {#if bannerArt}
@@ -72,7 +51,7 @@
         class='ui-btn ui-btn-ghost ui-btn-icon le-head-close'
         aria-label='Close list editor'
         title='Close (Esc)'
-        on:click={close}
+        on:click={() => close('close')}
       >
         <X size='1.7rem' strokeWidth='2.25' />
       </button>
@@ -91,7 +70,9 @@
       </div>
     </header>
     <div class='le-scroll'>
-      <Scoring inline embedded media={liveMedia} bind:open={editorOpen} />
+      {#key liveMedia.id}
+        <Scoring inline embedded media={liveMedia} open={true} onClose={close} />
+      {/key}
     </div>
   </DialogShell>
 {/if}

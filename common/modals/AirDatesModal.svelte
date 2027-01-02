@@ -47,7 +47,7 @@
   $: if (media) displayMedia = media
   let unregBack = null
   $: if (media) {
-    if (!unregBack) unregBack = registerBackOverlay(() => { closeAirDates(); return true })
+    if (!unregBack) unregBack = registerBackOverlay(() => { closeAirDates({ back: true }); return true })
   } else if (unregBack) {
     unregBack()
     unregBack = null

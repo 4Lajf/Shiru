@@ -108,14 +108,18 @@ export function liveNoteOf (media) {
  * Open the in-app note editor for a show from anywhere in the app.
  * @param {any} media
  */
-export function openNoteEditor (media) {
+export function openNoteEditor (media, opts = {}) {
   if (!media?.id) return
   const latest = mediaCache.value?.[media.id] || media
-  noteEditorState.set({ media: latest, openedAt: Date.now() })
+  noteEditorState.set({ media: latest, openedAt: Date.now(), onBack: typeof opts?.onBack === 'function' ? opts.onBack : null })
 }
 
-export function closeNoteEditor () {
+export function closeNoteEditor ({ back = false } = {}) {
+  const prev = noteEditorState.value
   noteEditorState.set(null)
+  if (back && typeof prev?.onBack === 'function') {
+    queueMicrotask(() => { try { prev.onBack() } catch {} })
+  }
 }
 
 /**

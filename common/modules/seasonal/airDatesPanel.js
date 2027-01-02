@@ -16,13 +16,22 @@ const debug = Debug('ui:seasonal:airDates')
 
 /** The show the window is open on, or null. @type {import('simple-store-svelte').Writable<any>} */
 export const airDatesMedia = writable(null)
+/** @type {(() => void) | null} */
+let onAirDatesBack = null
 
-/** @param {any} media AniList media */
-export function openAirDates (media) {
-  if (media?.id) airDatesMedia.value = media
+/** @param {any} media AniList media @param {{ onBack?: (() => void) | null }} [opts] */
+export function openAirDates (media, opts = {}) {
+  if (!media?.id) return
+  onAirDatesBack = typeof opts?.onBack === 'function' ? opts.onBack : null
+  airDatesMedia.value = media
 }
-export function closeAirDates () {
+export function closeAirDates ({ back = false } = {}) {
+  const cb = onAirDatesBack
+  onAirDatesBack = null
   airDatesMedia.value = null
+  if (back && typeof cb === 'function') {
+    queueMicrotask(() => { try { cb() } catch {} })
+  }
 }
 
 /** Whether the show can have air dates (AniList schedule, or an older/completed series that ani.zip can supply). @param {any} media */
