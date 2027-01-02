@@ -798,11 +798,11 @@
         await Helper.syncLinkedProfiles(targetMedia, variables)
         toast.success(name, { description: nextStatus === 'PAUSED' ? 'Moved to Paused' : 'Moved to Dropped' })
       } else {
-        toast.error(name, { description: 'Could not update your list right now. Try again in a moment.' })
+        toast.error(name, { description: 'Could not update list. Try again.' })
       }
     } catch (err) {
       console.error('moveContinueStatus failed', err)
-      toast.error(name, { description: 'Could not update your list right now. Try again in a moment.' })
+      toast.error(name, { description: 'Could not update list. Try again.' })
     }
   }
 
@@ -853,11 +853,11 @@
     if (!media?.id) return
     if (askedShow) {
       stopWhenAvailable(media.id)
-      toast.message(showName(), { description: 'Shiro stopped auto-downloading episodes of this show.' })
+      toast.message(showName(), { description: 'Auto-download off' })
     } else {
       // From the next episode not watched, else the next one to air.
       askWhenAvailable({ anilistId: media.id, episode: grabTargetEp ?? (fileEpisode(Number(card?.latestAired) || 0, media.id) + 1), title: anilistClient.title(media) || null })
-      toast.message(showName(), { description: 'Shiro will automatically download episodes of this show as they become available.' })
+      toast.message(showName(), { description: 'Auto-download on' })
     }
   }
 
@@ -880,7 +880,7 @@
     const perShow = { ...(cur.perShow || {}) }
     perShow[media.id] = { ...(perShow[media.id] || {}), enabled }
     updateSeasonalSettings({ perShow })
-    toast.message(showName(), { description: enabled ? 'Automatic downloads on for this show' : 'Automatic downloads off for this show' })
+    toast.message(showName(), { description: enabled ? 'Auto-download on' : 'Auto-download off' })
   }
 
   function resetGroupPreference () {

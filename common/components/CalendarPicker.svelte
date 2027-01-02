@@ -279,7 +279,7 @@
 </script>
 
 <div class='cal position-relative' class:open class:wrong bind:this={field}>
-  <button bind:this={main} type='button' {id} class='cal-main tv-focus-input not-reactive d-flex align-items-center pointer' class:empty={!shown} aria-haspopup='dialog' aria-expanded={open} aria-label='{label}: {shown || placeholder}' on:click={() => (open ? close() : openCalendar())}>
+  <button bind:this={main} type='button' {id} data-focus-tier='row' class='cal-main tv-focus-input not-reactive d-flex align-items-center pointer' class:empty={!shown} aria-haspopup='dialog' aria-expanded={open} aria-label='{label}: {shown || placeholder}' on:click={() => (open ? close() : openCalendar())}>
     <span class='cal-icon d-flex flex-shrink-0' aria-hidden='true'><Calendar size='1.6rem' /></span>
     <span class='cal-value text-truncate'>{shown || placeholder}</span>
   </button>
@@ -397,7 +397,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    z-index: 2;
+    z-index: 8;
     margin: auto 0;
     border: 0;
     border-radius: var(--base-border-radius, 0.4rem);
@@ -405,6 +405,8 @@
   }
   :global(:root.tv) .cal-main:not(:disabled):focus,
   :global(:root.gamepad-nav) .cal-main:not(:disabled):focus {
+    position: relative;
+    z-index: 1 !important;
     outline: none !important;
     background: var(--tv-input-focus-bg) !important;
     color: var(--white-color) !important;
@@ -413,7 +415,13 @@
     transform: none !important;
   }
   :global(:root.tv) .cal-main:not(:disabled):focus .cal-icon,
-  :global(:root.gamepad-nav) .cal-main:not(:disabled):focus .cal-icon {
+  :global(:root.tv) .cal-main:not(:disabled):focus .cal-value,
+  :global(:root.tv) .cal-main:not(:disabled):focus :global(svg),
+  :global(:root.tv) .cal-main:not(:disabled):focus :global(span),
+  :global(:root.gamepad-nav) .cal-main:not(:disabled):focus .cal-icon,
+  :global(:root.gamepad-nav) .cal-main:not(:disabled):focus .cal-value,
+  :global(:root.gamepad-nav) .cal-main:not(:disabled):focus :global(svg),
+  :global(:root.gamepad-nav) .cal-main:not(:disabled):focus :global(span) {
     color: var(--white-color) !important;
   }
   .cal-clear {

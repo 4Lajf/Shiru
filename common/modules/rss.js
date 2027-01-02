@@ -93,8 +93,8 @@ class RSSMediaManager {
     if (!ignoreErrors) {
       res.catch(error => {
         if (!status.value.match(/offline/i)) {
-          toast.error('Search Failed', {
-            description: 'Failed to load media for home feed!\n' + error.message
+          toast.error('Home feed failed to load', {
+            description: error.message || 'Try again in a moment.'
           })
         }
         debug('Failed to load media for home feed', error.stack)

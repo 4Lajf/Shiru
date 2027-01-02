@@ -353,8 +353,8 @@
     const entry = media?.mediaListEntry || (!Helper.isAniAuth() && !Helper.isMalAuth() && media?.id ? localMediaListEntry(media.id) : null)
     if (entry) {
       const res = await Helper.delete(media, Helper.isAniAuth() ? {id: entry.id, idAni: media.id} : {idMal: media.idMal})
-      const description = `${anilistClient.title(media)} has been deleted from your list.`
-      printToast(res, description, false, false)
+      const showTitle = anilistClient.title(media)
+      printToast(res, showTitle, false, false, showTitle)
       const primaryDeleteOk = Boolean(
         res && !res.errors?.length && !res.error && res.refusedBySite !== true &&
         (Helper.isAniAuth() || (!Helper.isAniAuth() && !Helper.isMalAuth()) ? res?.data?.DeleteMediaListEntry?.deleted : !malRefused(res))
@@ -363,7 +363,7 @@
         for (const profile of profiles.value) {
           if (sync.value.includes(getProfileKey(profile))) {
             const res = await Helper.deleteLinkedEntry(profile, media)
-            if (res !== undefined) printToast(res, description, false, profile)
+            if (res !== undefined) printToast(res, showTitle, false, profile, showTitle)
           }
         }
       }
@@ -379,7 +379,10 @@
       const now = { status, episode, scoreRaw, repeat, startDate, finishDate, notes, isPrivate, customLists }
       const edit = { original, touched, guessed, known, ani, entry: filledFrom, gone }
       const scoreText = scoreWords(scoreRaw)
-      const description = `Title: ${anilistClient.title(media)}\nStatus: ${Helper.statusName[status]}\nEpisode: ${episode} / ${totalEpisodes}${scoreText ? `\nYour Score: ${scoreText}` : ''}`
+      const showTitle = anilistClient.title(media)
+      const scoreSummary = scoreText ? (scoreFormat === 'POINT_3' ? scoreText : `★ ${scoreText}`) : ''
+      const epSummary = episode > 0 ? (maxEpisodes ? `Ep ${episode}/${maxEpisodes}` : `Ep ${episode}`) : ''
+      const description = [Helper.statusName[status], epSummary, scoreSummary].filter(Boolean).join(' · ')
       // Always persist on Save even if no field values changed (owner preference).
       const ticks = toggled
       const show = isEpisodeByStatus && { total: maxEpisodes, isFinished: media?.status === 'FINISHED' } // read now, as `syncScore`
@@ -399,17 +402,17 @@
       if (waiting) {
         if (live?.known) variables = addWaiting(variables, waiting, live.entry, waiting.lists ? listsWith(live.entry, ticks) : [])
         else variables = addUnread(variables, waiting, edit.known, now.customLists)
-        if (!live?.known && waiting.lists && !edit.known.lists) toast.warning('Your custom lists were not changed', { description: 'AniList did not say which lists this show is on. Try again in a moment.', duration: 9000 })
+        if (!live?.known && waiting.lists && !edit.known.lists) toast.warning('Custom lists not changed', { description: 'AniList did not reply. Try again in a moment.', duration: 9000 })
       }
       const res = await Helper.entry(media, variables)
-      printToast(res, description, true, false)
+      printToast(res, description, true, false, showTitle)
       const primarySaveOk = Boolean(res?.data?.SaveMediaListEntry && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
       if (primarySaveOk) { // handle profile syncing
         await Helper.syncLinkedProfiles(media, variables, {
           syncScore,
           score10: Math.round(score100 / 10),
           scoreRaw: score100,
-          onResult: (res, profile) => printToast(res, description, true, profile)
+          onResult: (res, profile) => printToast(res, description, true, profile, showTitle)
         })
       }
     } else {
@@ -417,29 +420,29 @@
     }
   }
 
-  function printToast(res, description, save, profile) {
+  function printToast(res, description, save, profile, showTitle = '') {
     const who = (profile ? ' for ' + profile.viewer.data.Viewer.name + (profile.viewer?.data?.Viewer?.avatar ? ' (AniList)' : ' (MyAnimeList)')  : '')
     const isMalTarget = profile ? !profile.viewer?.data?.Viewer?.avatar : Boolean(Helper.isMalAuth())
     const saveOk = Boolean(res?.data?.SaveMediaListEntry && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
     const deleteOk = Boolean(res && !res.errors?.length && !res.error && (isMalTarget ? !malRefused(res) : res?.data?.DeleteMediaListEntry?.deleted))
     if ((save && saveOk) || (!save && deleteOk)) {
-      debug(`List Updated${who}: ${description.replace(/\n/g, ', ')}`)
+      debug(`List Updated${who}: ${showTitle ? `${showTitle} · ` : ''}${description}`)
       if (!profile) {
         if (save && res.datesKept?.length) {
           const both = res.datesKept.length > 1
-          toast.warning(both ? 'The dates were not cleared' : 'The date was not cleared', {
-            description: `Shiro cannot clear the ${both ? 'start and finish dates' : res.datesKept[0] === 'startedAt' ? 'start date' : 'finish date'} on MyAnimeList, so ${both ? 'they stay as they are' : 'it stays as it is'}. You can remove ${both ? 'them' : 'it'} on the MyAnimeList website. Everything else was saved.`,
-            duration: 12_000
+          toast.warning(both ? 'Dates kept on MyAnimeList' : 'Date kept on MyAnimeList', {
+            description: `Everything else was saved. Clear ${both ? 'dates' : 'it'} on MyAnimeList.`,
+            duration: 9000
           })
         } else if (save) {
-          toast.success('List Updated', {
+          toast.success('List updated', {
             description,
-            duration: 6000
+            duration: 5000
           })
         } else {
-          toast.warning('List Updated', {
+          toast.warning('Removed from list', {
             description,
-            duration: 9000
+            duration: 6000
           })
         }
       }
@@ -451,10 +454,10 @@
       ) || 0
       const siteName = isMalTarget ? 'MyAnimeList' : (profile || Helper.isAniAuth() ? 'AniList' : 'The site')
       const reason = plainStatusLine({ status: errStatus }, siteName) || 'Try again in a moment.'
-      const error = '\n' + reason
-      debug(`Error: Failed to ${(save ? 'update' : 'delete title from')} user list${who} with: ${description.replace(/\n/g, ', ')} ${error}`)
-      toast.error((save ? 'Your list was not updated' : 'The show was not removed from your list') + who, {
-        description: description + error,
+      const errLine = [showTitle || description, reason].filter(Boolean).join(' · ')
+      debug(`Error: Failed to ${(save ? 'update' : 'delete title from')} user list${who} with: ${errLine}`)
+      toast.error((save ? 'List not updated' : 'Could not remove from list') + who, {
+        description: errLine,
         duration: 9000
       })
     }

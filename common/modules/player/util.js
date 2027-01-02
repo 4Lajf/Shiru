@@ -127,23 +127,23 @@ export async function screenshot (engine, opts = {}) {
     }
 
     if (savedDisk?.isOtherFolder) {
-      toast.warning('Screenshot saved in another folder', { description: `Your screenshot folder could not be reached. It is here: ${savedDisk.path}`, duration: 10_000 })
+      toast.warning('Saved in fallback folder', { description: savedDisk.path, duration: 10_000 })
       return { ok: true, path: savedDisk.path, copiedClipboard }
     }
     if (savedDisk && copiedClipboard) {
-      toast.success('Screenshot saved', { description: `${savedDisk.filename} (saved to folder and clipboard)` })
+      toast.success('Screenshot saved', { description: savedDisk.filename })
       return { ok: true, path: savedDisk.path, copiedClipboard: true }
     }
     if (savedDisk) {
-      toast.success('Screenshot saved', { description: savedDisk.path })
+      toast.success('Screenshot saved', { description: savedDisk.filename || savedDisk.path })
       return { ok: true, path: savedDisk.path }
     }
     if (copiedClipboard && isForDisk) {
-      toast.warning('Screenshot copied, but not saved', { description: 'It could not be saved in your screenshot folder. You can still paste it somewhere.', duration: 10_000 })
+      toast.warning('Screenshot copied only', { description: 'Could not save to folder.', duration: 10_000 })
       return { ok: true, copiedClipboard: true }
     }
     if (copiedClipboard) {
-      toast.success('Screenshot', { description: `Saved screenshot to clipboard${includeSubs ? '' : ' (no subtitles)'}.` })
+      toast.success('Screenshot copied', includeSubs ? undefined : { description: 'Without subtitles' })
       return { ok: true, copiedClipboard: true }
     }
     if (SUPPORTS.isAndroid || isTvPlatform) {

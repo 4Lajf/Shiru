@@ -951,7 +951,7 @@ export async function saveRemoteEpisodeOffline (remoteEp, meta = {}) {
     await enforceOfflineStorageCap(id, { autoOnly: true })
     completeAgain.delete(id)
     if (!meta.autoPrefetch && !meta.quiet) {
-      if (lacking.length) toast.warning('Saved without some parts', { description: `${record.title || record.name}\n${lackingWords(lacking)}`, duration: 12_000 })
+      if (lacking.length) toast.warning('Saved without some parts', { description: `${record.title || record.name} · ${lackingWords(lacking)}`, duration: 12_000 })
       else toast.success('Saved for offline viewing', { description: record.title || record.name })
     }
     return { ok: true, record, ...(meta.quiet && lacking.length ? { said: lackingWords(lacking) } : {}) }

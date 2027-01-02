@@ -346,8 +346,8 @@ export default class Helper {
     debug(`Checking entry for ${cachedMedia?.title?.userPreferred}`)
     debug(`Media viability: ${cachedMedia?.status}, is from failed resolve: ${failed}`)
     if (failed) {
-      toast.error('Your progress was not saved', {
-        description: 'Shiro could not tell which show and episode this is. You can fix this in the File Manager.',
+      toast.error('Progress not saved', {
+        description: 'Unmatched file. Fix it in the File Manager.',
         duration: 9000
       })
       return
@@ -378,8 +378,9 @@ export default class Helper {
       watched: target
     }
     Object.assign(variables, this.getFuzzyDate({ ...cachedMedia, mediaListEntry: entry }, next.status))
-    const score = entry?.scoreRaw != null && this.isAniAuth() ? Number(entry.scoreRaw) / 10 : (entry?.score || 0)
-    const description = `Title: ${anilistClient.title(cachedMedia)}\nStatus: ${this.statusName[next.status]}\nEpisode: ${target.progress} / ${(!isUnbounded && getMediaMaxEp(cachedMedia)) || '?'}${score ? `\nYour Score: ${score}` : ''}`
+    const totalEp = (!isUnbounded && getMediaMaxEp(cachedMedia)) || ''
+    const epPart = totalEp ? `Ep ${target.progress}/${totalEp}` : `Ep ${target.progress}`
+    const description = [anilistClient.title(cachedMedia), this.statusName[next.status], epPart].filter(Boolean).join(' · ')
 
     const res = await this.#saveWatched(cachedMedia, variables, { ...read, madeAt, description })
     if (!res) return
@@ -763,11 +764,11 @@ export default class Helper {
     const who = (profile ? ' for ' + profile.viewer.data.Viewer.name + (isAniListProfile(profile) ? ' (AniList)' : ' (MyAnimeList)')  : '')
     const savedOk = Boolean((res?.data?.mediaListEntry || res?.data?.SaveMediaListEntry) && !res?.errors?.length && !res?.error && res?.refusedBySite !== true)
     if (savedOk) {
-      debug(`List Updated ${who}: ${description.replace(/\n/g, ', ')}`)
+      debug(`List Updated ${who}: ${description}`)
       if (!opts.silentSuccess && !profile) {
-        toast.success('List Updated', {
+        toast.success('List updated', {
           description,
-          duration: 6000
+          duration: 5000
         })
       }
     } else {
@@ -779,10 +780,10 @@ export default class Helper {
       const isMalTarget = profile ? !isAniListProfile(profile) : Boolean(this.isMalAuth())
       const siteName = isMalTarget ? 'MyAnimeList' : (profile || this.isAniAuth() ? 'AniList' : 'The site')
       const reason = plainStatusLine({ status: errStatus }, siteName) || 'Try again in a moment.'
-      const error = '\n' + reason
-      debug(`Error: Failed to update user list${who} with: ${description.replace(/\n/g, ', ')} ${error}`)
-      toast.error('Your list was not updated' + who, {
-        description: description + error,
+      const errLine = [description, reason].filter(Boolean).join(' · ')
+      debug(`Error: Failed to update user list${who} with: ${errLine}`)
+      toast.error('List not updated' + who, {
+        description: errLine,
         duration: 9000
       })
     }
